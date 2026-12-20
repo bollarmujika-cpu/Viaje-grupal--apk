@@ -40,4 +40,297 @@
   .pill.neutro { background:#f1f5f9; border-color:#94a3b8; color:#334155; }
   .pill.on { background:#d1fae5; border-color:var(--pref); color:#065f46; }
   .cal { display:grid; grid-template-columns:repeat(7,1fr); gap:5px; user-select:none; }
-  .dow { text-
+  .dow { text-align:center; font-size:.76rem; font-weight:700; color:var(--muted); }
+  .day { border:1px solid var(--border); border-radius:9px; min-height:48px; padding:5px; display:flex; flex-direction:column; justify-content:space-between; cursor:pointer; background:#fff; }
+  .day.empty { background:transparent; border-color:transparent; cursor:default; }
+  .day.pref { background:#d1fae5; border-color:var(--pref); color:#065f46; }
+  .day.ok { background:#dbeafe; border-color:var(--ok); color:#1e40af; }
+  .day.no { background:#fee2e2; border-color:var(--no); color:#991b1b; }
+  .alert { padding:10px 12px; border-radius:10px; font-size:.88rem; font-weight:600; margin-bottom:12px; }
+  .alert-err { background:#fef2f2; color:#991b1b; border:1px solid #fecaca; }
+  .alert-ok { background:#ecfdf5; color:#065f46; border:1px solid #a7f3d0; }
+  .tag { display:inline-block; padding:2px 8px; border-radius:999px; font-size:.75rem; font-weight:700; background:#f1f5f9; }
+  .toast { position:fixed; bottom:16px; right:16px; background:#0f172a; color:#fff; padding:10px 14px; border-radius:10px; font-weight:700; font-size:.86rem; }
+  .hidden { display:none; }
+  table { width:100%; border-collapse:collapse; font-size:.88rem; }
+  th,td { padding:8px; border-bottom:1px solid var(--border); text-align:left; }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap hdr">
+    <div class="brand">✈️ GrupoTrip <span class="badge" id="hdr-badge">0/0 votos</span></div>
+    <nav id="nav"></nav>
+  </div>
+</header>
+<main id="app"></main>
+<div id="toast" class="toast hidden"></div>
+<script>
+const KEY = "grupotrip_v3_data";
+const MONTHS = ["Enero","Febrero","Marzo","Abril","Mayo","Junio","Julio","Agosto","Septiembre","Octubre","Noviembre","Diciembre"];
+const DOW = ["Lun","Mar","Mié","Jue","Vie","Sáb","Dom"];
+const STYLES = ["Playa / Relax","Aventura","Cultura / Ciudad","Fiesta","Gastronomía","Me da igual / Pendiente"];
+const DURATIONS = ["","3-4 noches","5-6 noches","7 noches","8-10 noches","Me da igual / Indiferente"];
+
+function seed() {
+  return {
+    title: "Viaje de Amigos",
+    month: "2027-07",
+    destinations: [
+      { id:"d1", name:"Riviera Maya", desc:"Playa y resorts" },
+      { id:"d2", name:"Costa Rica", desc:"Naturaleza y aventura" },
+      { id:"d3", name:"Algarve", desc:"Cercano y económico" }
+    ],
+    friends: ["Alex","Marta","Pablo","Lucía","Diego","Sara"],
+    votes: {},
+    quotes: [{ id:"q1", title:"Agencia A", dest:"Riviera Maya", price:1250, notes:"Vuelos + hotel" }]
+  };
+}
+
+let db = (() => { try { return JSON.parse(localStorage.getItem(KEY)) || seed(); } catch { return seed(); } })();
+const params = new URLSearchParams(location.search);
+let friendMode = params.get("modo") === "amigo";
+let tab = friendMode ? "voto" : "resumen";
+let who = db.friends[0] || "";
+let brush = "pref";
+let painting = false;
+let formErr = "";
+let formOk = "";
+
+function save() { localStorage.setItem(KEY, JSON.stringify(db)); }
+function toast(m) { const t = document.getElementById("toast"); t.textContent = m; t.classList.remove("hidden"); clearTimeout(toast._t); toast._t = setTimeout(()=>t.classList.add("hidden"),2200); }
+
+function blankVote() {
+  return { dest:{}, days:{}, datesPending:false, duration:"", styles:[], budget:"", budgetPending:false, notes:"", done:false };
+}
+function getVote(name) {
+  if (!db.votes[name]) db.votes[name] = blankVote();
+  return db.votes[name];
+}
+
+function monthInfo(ym) {
+  const [y,m] = (ym || "2027-07").split("-").map(Number);
+  const first = new Date(y, m-1, 1);
+  let dow = first.getDay(); dow = dow === 0 ? 6 : dow - 1;
+  return { y, m, count: new Date(y, m, 0).getDate(), dow, label: `${MONTHS[m-1]} ${y}` };
+}
+function dayKey(y,m,d){ return `${y}-${String(m).padStart(2,"0")}-${String(d).padStart(2,"0")}`; }
+
+function renderNav() {
+  const tabs = friendMode
+    ? [["voto","Mi Voto"],["resumen","Resumen"]]
+    : [["resumen","Resumen"],["voto","Mi Voto"],["admin","Config. Admin"],["fechas","Fechas"],["presupuestos","Presupuestos"],["compartir","Compartir"]];
+  const done = db.friends.filter(f => db.votes[f]?.done).length;
+  document.getElementById("hdr-badge").textContent = `${done}/${db.friends.length} completos`;
+  document.getElementById("nav").innerHTML = tabs.map(([id,lbl]) => `<button class="${tab===id?"active":""}" data-tab="${id}">${lbl}</button>`).join("");
+  document.querySelectorAll("nav button").forEach(b => b.onclick = () => { tab = b.dataset.tab; formErr=""; formOk=""; render(); });
+}
+
+function stats() {
+  const doneVotes = db.friends.filter(f => db.votes[f]?.done).map(f => [f, db.votes[f]]);
+  const ranking = db.destinations.map(d => {
+    let top=0, ok=0, veto=0, neut=0;
+    doneVotes.forEach(([,v]) => {
+      const r = v.dest?.[d.id];
+      if (r==="top") top++; else if (r==="ok") ok++; else if (r==="veto") veto++; else neut++;
+    });
+    return { ...d, top, ok, veto, neut, score: top*3 + ok - veto*4 };
+  }).sort((a,b) => b.score - a.score);
+  const budgets = doneVotes.filter(([,v]) => !v.budgetPending && Number(v.budget)>0).map(([,v]) => Number(v.budget));
+  const avgBudget = budgets.length ? Math.round(budgets.reduce((a,b)=>a+b,0)/budgets.length) : 0;
+  return { doneVotes, ranking, budgets, avgBudget };
+}
+
+function render() {
+  renderNav();
+  const app = document.getElementById("app");
+  if (tab === "resumen") app.innerHTML = viewResumen();
+  else if (tab === "voto") app.innerHTML = viewVoto();
+  else if (tab === "admin") app.innerHTML = viewAdmin();
+  else if (tab === "fechas") app.innerHTML = viewFechas();
+  else if (tab === "presupuestos") app.innerHTML = viewPresupuestos();
+  else if (tab === "compartir") app.innerHTML = viewCompartir();
+  bind();
+}
+
+function viewResumen() {
+  const s = stats();
+  const top = s.ranking[0];
+  return `
+    <div class="grid g4" style="margin-bottom:14px">
+      <div class="card"><div class="muted">Viaje</div><div class="val">${db.title}</div><div class="muted">${monthInfo(db.month).label}</div></div>
+      <div class="card"><div class="muted">Destino líder</div><div class="val">${top?top.name:"—"}</div><div class="muted">${top?`${top.top} #1 · ${top.veto} vetos`:""}</div></div>
+      <div class="card"><div class="muted">Participación</div><div class="val">${s.doneVotes.length}/${db.friends.length}</div><div class="muted">Votos completos</div></div>
+      <div class="card"><div class="muted">Presupuesto medio</div><div class="val">${s.avgBudget?s.avgBudget+" €":"—"}</div><div class="muted">${s.budgets.length} han puesto cifra</div></div>
+    </div>
+    <div class="card">
+      <h3>Ranking de destinos</h3>
+      ${s.ranking.map((d,i)=>`<div class="between" style="padding:8px 0;border-bottom:1px solid var(--border)">
+        <div><strong>${i+1}. ${d.name}</strong> <span class="muted">(${d.desc||""})</span></div>
+        <div class="row"><span class="tag">${d.top} #1</span><span class="tag">${d.ok} irían</span><span class="tag">${d.veto} vetos</span><span class="tag">${d.neut} neutros</span><strong>${d.score} pts</strong></div>
+      </div>`).join("")}
+    </div>`;
+}
+
+function viewVoto() {
+  if (!db.friends.length) return `<div class="card">El administrador aún no ha añadido amigos.</div>`;
+  if (!db.friends.includes(who)) who = db.friends[0];
+  const v = getVote(who);
+  const mi = monthInfo(db.month);
+  let cells = "";
+  for (let i=0;i<mi.dow;i++) cells += `<div class="day empty"></div>`;
+  for (let d=1;d<=mi.count;d++) {
+    const k = dayKey(mi.y, mi.m, d);
+    const st = v.days?.[k] || "";
+    cells += `<div class="day ${st}" data-day="${k}"><strong>${d}</strong><span style="font-size:.7rem">${st==="pref"?"Pref":st==="ok"?"Puedo":st==="no"?"No":""}</span></div>`;
+  }
+  return `
+    <div class="card" style="margin-bottom:14px">
+      <div class="between">
+        <div><h2>Mi Voto (obligatorio responder todo)</h2><div class="muted">Solo rellena tu caso. Si no sabes algo, usa las opciones neutras.</div></div>
+        <div style="min-width:210px"><label>Elige tu nombre</label><select id="who">${db.friends.map(f=>`<option value="${f}" ${f===who?"selected":""}>${f} ${db.votes[f]?.done?"✓":"(pendiente)"}</option>`).join("")}</select></div>
+      </div>
+    </div>
+    ${formErr ? `<div class="alert alert-err">${formErr}</div>` : ""}
+    ${formOk ? `<div class="alert alert-ok">${formOk}</div>` : ""}
+    <div class="grid g2">
+      <div class="card">
+        <h3>1. Destinos (uno por fila)</h3>
+        ${db.destinations.map(d=>{
+          const cur = v.dest?.[d.id] || "";
+          return `<div style="padding:9px 0;border-bottom:1px solid var(--border)">
+            <strong>${d.name}</strong>
+            <div class="pill-g" style="margin-top:6px">
+              ${[["top","#1"],["ok","Iría"],["veto","Veto"],["neutro","No me importa / Pendiente"]].map(([k,l])=>
+                `<button class="pill ${cur===k?k:""}" data-d="${d.id}" data-v="${k}">${l}</button>`
+              ).join("")}
+            </div>
+          </div>`;
+        }).join("")}
+        <h3 style="margin-top:14px">2. Duración, estilo y presupuesto</h3>
+        <label>Duración</label>
+        <select id="dur">${DURATIONS.map(x=>`<option value="${x}" ${v.duration===x?"selected":""}>${x||"-- Elige una opción --"}</option>`).join("")}</select>
+        <label style="margin-top:10px">Tipo de plan (elige al menos uno)</label>
+        <div class="pill-g">${STYLES.map(s=>`<button class="pill ${(v.styles||[]).includes(s)?"on":""}" data-st="${s}">${s}</button>`).join("")}</div>
+        <label style="margin-top:10px">Presupuesto máximo (€)</label>
+        <div class="row">
+          <input type="number" id="bud" value="${v.budget||""}" ${v.budgetPending?"disabled":""} placeholder="Ej: 1200" style="flex:1" />
+          <label style="margin:0;display:flex;align-items:center;gap:6px"><input type="checkbox" id="budp" ${v.budgetPending?"checked":""} style="width:auto" /> Pendiente de confirmar</label>
+        </div>
+        <label style="margin-top:10px">Notas</label>
+        <textarea id="notes" rows="2">${v.notes||""}</textarea>
+      </div>
+      <div class="card">
+        <h3>3. Fechas — ${mi.label}</h3>
+        <div class="row" style="margin-bottom:8px">
+          ${[["pref","★ Preferido"],["ok","✓ Puedo"],["no","✕ Imposible"],["clear","Borrar"]].map(([k,l])=>
+            `<button class="btn btn-sm ${brush===k?"btn-p":""}" data-br="${k}">${l}</button>`
+          ).join("")}
+        </div>
+        <div class="cal">${DOW.map(d=>`<div class="dow">${d}</div>`).join("")}${cells}</div>
+        <label style="margin-top:10px;display:flex;align-items:center;gap:6px"><input type="checkbox" id="datesp" ${v.datesPending?"checked":""} style="width:auto" /> Pendiente de confirmar fechas / Me da igual</label>
+        <div style="margin-top:16px"><button class="btn btn-p" id="save-vote" style="width:100%">Guardar voto completo de ${who}</button></div>
+      </div>
+    </div>`;
+}
+
+function viewAdmin() {
+  return `
+    <div class="grid g2">
+      <div class="card">
+        <h3>Datos del viaje</h3>
+        <label>Nombre del viaje</label><input id="adm-title" value="${db.title}" />
+        <label style="margin-top:8px">Mes del calendario</label><input type="month" id="adm-month" value="${db.month}" />
+        <button class="btn btn-p" id="adm-save-trip" style="margin-top:10px">Guardar viaje</button>
+        <h3 style="margin-top:18px">Destinos</h3>
+        <div class="row"><input id="d-name" placeholder="Nuevo destino" style="flex:1" /><input id="d-desc" placeholder="Descripción" style="flex:1" /><button class="btn btn-p" id="d-add">Añadir</button></div>
+        <div style="margin-top:10px">${db.destinations.map(d=>`<div class="between" style="padding:6px 0;border-bottom:1px solid var(--border)"><div><strong>${d.name}</strong> <span class="muted">${d.desc||""}</span></div><button class="btn btn-sm btn-d" data-del-d="${d.id}">Quitar</button></div>`).join("")}</div>
+      </div>
+      <div class="card">
+        <h3>Amigos (${db.friends.length})</h3>
+        <div class="row"><input id="f-name" placeholder="Nombre del amigo/a" style="flex:1" /><button class="btn btn-p" id="f-add">Añadir</button></div>
+        <div style="margin-top:10px">${db.friends.map(f=>`<div class="between" style="padding:6px 0;border-bottom:1px solid var(--border)"><span>${f} ${db.votes[f]?.done?"✓":""}</span><button class="btn btn-sm btn-d" data-del-f="${f}">Quitar</button></div>`).join("")}</div>
+      </div>
+    </div>`;
+}
+
+function viewFechas() {
+  const mi = monthInfo(db.month);
+  const done = db.friends.filter(f => db.votes[f]?.done);
+  let cells = "";
+  for (let i=0;i<mi.dow;i++) cells += `<div class="day empty"></div>`;
+  for (let d=1;d<=mi.count;d++) {
+    const k = dayKey(mi.y, mi.m, d);
+    let pref=0, ok=0;
+    done.forEach(f => { const st = db.votes[f].days?.[k]; if (st==="pref") pref++; else if (st==="ok") ok++; });
+    cells += `<div class="day" style="cursor:default"><strong>${d}</strong><span style="font-size:.72rem">${pref+ok} disp (${pref}★)</span></div>`;
+  }
+  return `<div class="card"><h2>Disponibilidad — ${mi.label}</h2><div class="cal">${DOW.map(d=>`<div class="dow">${d}</div>`).join("")}${cells}</div></div>`;
+}
+
+function viewPresupuestos() {
+  const s = stats();
+  return `<div class="card"><h3>Presupuestos</h3>
+    <div class="row" style="margin-bottom:10px"><input id="q-t" placeholder="Título" style="flex:1" /><input id="q-d" placeholder="Destino" style="flex:1" /><input id="q-p" type="number" placeholder="€/pers" style="width:120px" /><button class="btn btn-p" id="q-add">Añadir</button></div>
+    <table><thead><tr><th>Opción</th><th>Destino</th><th>Precio</th><th>Les encaja</th></tr></thead><tbody>
+    ${db.quotes.map(q=>{
+      const fit = s.budgets.filter(b=>b>=q.price).length;
+      return `<tr><td>${q.title}</td><td>${q.dest}</td><td>${q.price} €</td><td>${s.budgets.length?`${fit}/${s.budgets.length}`:"—"}</td></tr>`;
+    }).join("")}</tbody></table></div>`;
+}
+
+function viewCompartir() {
+  const base = location.href.split("?")[0];
+  const link = `${base}?modo=amigo`;
+  return `<div class="card"><h2>Enlace para amigos</h2><p class="muted">Al abrirlo, cada amigo elige su nombre y solo ve su formulario obligatorio.</p><input readonly value="${link}" id="share-url" /><button class="btn btn-p" id="copy-url" style="margin-top:10px">Copiar enlace</button></div>`;
+}
+
+function bind() {
+  const whoEl = document.getElementById("who");
+  if (whoEl) whoEl.onchange = e => { who = e.target.value; formErr=""; formOk=""; render(); };
+  document.querySelectorAll("[data-d]").forEach(b => b.onclick = () => { const v=getVote(who); v.dest[b.dataset.d]=b.dataset.v; save(); render(); });
+  document.querySelectorAll("[data-st]").forEach(b => b.onclick = () => { const v=getVote(who); const s=b.dataset.st; v.styles=v.styles.includes(s)?v.styles.filter(x=>x!==s):[...v.styles,s]; save(); render(); });
+  const dur = document.getElementById("dur"); if (dur) dur.onchange = e => { getVote(who).duration=e.target.value; save(); };
+  const bud = document.getElementById("bud"); if (bud) bud.oninput = e => { getVote(who).budget=e.target.value; save(); };
+  const budp = document.getElementById("budp"); if (budp) budp.onchange = e => { getVote(who).budgetPending=e.target.checked; save(); render(); };
+  const notes = document.getElementById("notes"); if (notes) notes.oninput = e => { getVote(who).notes=e.target.value; save(); };
+  const datesp = document.getElementById("datesp"); if (datesp) datesp.onchange = e => { getVote(who).datesPending=e.target.checked; save(); };
+  document.querySelectorAll("[data-br]").forEach(b => b.onclick = () => { brush=b.dataset.br; render(); });
+  const paint = k => { const v=getVote(who); if(brush==="clear") delete v.days[k]; else v.days[k]=brush; v.datesPending=false; save(); render(); };
+  document.querySelectorAll("[data-day]").forEach(c => {
+    c.onmousedown = () => { painting=true; paint(c.dataset.day); };
+    c.onmouseenter = () => { if(painting) paint(c.dataset.day); };
+  });
+  window.onmouseup = () => { painting=false; };
+  const saveBtn = document.getElementById("save-vote");
+  if (saveBtn) saveBtn.onclick = () => {
+    const v = getVote(who);
+    const missingDest = db.destinations.some(d => !v.dest?.[d.id]);
+    const hasDays = Object.keys(v.days||{}).length > 0 || v.datesPending;
+    const hasStyle = (v.styles||[]).length > 0;
+    const hasBudget = v.budgetPending || Number(v.budget) > 0;
+    if (missingDest) { formErr = "Responde a TODOS los destinos (usa 'No me importa / Pendiente' si no lo sabes)."; formOk=""; render(); return; }
+    if (!hasDays) { formErr = "Marca al menos un día en el calendario o activa 'Pendiente de confirmar fechas'."; formOk=""; render(); return; }
+    if (!v.duration) { formErr = "Elige una duración."; formOk=""; render(); return; }
+    if (!hasStyle) { formErr = "Elige al menos un tipo de plan."; formOk=""; render(); return; }
+    if (!hasBudget) { formErr = "Pon un presupuesto o marca 'Pendiente de confirmar'."; formOk=""; render(); return; }
+    v.done = true; formErr = ""; formOk = `Voto de ${who} guardado y completado.`; save(); render(); toast("Voto guardado");
+  };
+  const admTrip = document.getElementById("adm-save-trip");
+  if (admTrip) admTrip.onclick = () => { db.title=document.getElementById("adm-title").value.trim()||db.title; db.month=document.getElementById("adm-month").value||db.month; save(); toast("Viaje actualizado"); };
+  const dAdd = document.getElementById("d-add");
+  if (dAdd) dAdd.onclick = () => { const n=document.getElementById("d-name").value.trim(); if(!n)return; db.destinations.push({id:"d"+Date.now(),name:n,desc:document.getElementById("d-desc").value.trim()}); save(); render(); };
+  document.querySelectorAll("[data-del-d]").forEach(b => b.onclick = () => { db.destinations=db.destinations.filter(x=>x.id!==b.dataset.delD); save(); render(); });
+  const fAdd = document.getElementById("f-add");
+  if (fAdd) fAdd.onclick = () => { const n=document.getElementById("f-name").value.trim(); if(!n||db.friends.includes(n))return; db.friends.push(n); save(); render(); };
+  document.querySelectorAll("[data-del-f]").forEach(b => b.onclick = () => { db.friends=db.friends.filter(x=>x!==b.dataset.delF); delete db.votes[b.dataset.delF]; save(); render(); });
+  const qAdd = document.getElementById("q-add");
+  if (qAdd) qAdd.onclick = () => { const t=document.getElementById("q-t").value.trim(), p=Number(document.getElementById("q-p").value); if(!t||!p)return; db.quotes.push({id:"q"+Date.now(),title:t,dest:document.getElementById("q-d").value.trim()||"—",price:p}); save(); render(); };
+  const copyUrl = document.getElementById("copy-url");
+  if (copyUrl) copyUrl.onclick = () => { navigator.clipboard?.writeText(document.getElementById("share-url").value); toast("Enlace copiado"); };
+}
+
+render();
+</script>
+</body>
+</html>
